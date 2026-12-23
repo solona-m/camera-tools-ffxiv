@@ -164,18 +164,14 @@ internal sealed class MainWindow : Window
         // The camera hook is separate from the ReShade link and fails separately. Without
         // it the camera can be read but never driven, which otherwise only shows up as a
         // stack that quietly does nothing.
-        if (this.camera.HookAbandoned)
+        var hookStatus = this.camera.HookStatus;
+        var hookColour = hookStatus switch
         {
-            ImGui.TextColored(Bad, "Camera hook failed -- add-ons cannot drive the camera");
-        }
-        else if (!this.camera.HookInstalled)
-        {
-            ImGui.TextColored(Muted, "Waiting to hook the camera...");
-        }
-        else
-        {
-            ImGui.TextColored(Good, "Camera hook installed");
-        }
+            CameraHookStatus.OnActiveCamera => Good,
+            CameraHookStatus.Failed => Bad,
+            _ => Muted,
+        };
+        ImGui.TextColored(hookColour, CameraHookPolicy.Describe(hookStatus));
 
         if (this.session.Active)
         {

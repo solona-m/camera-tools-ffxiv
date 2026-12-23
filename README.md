@@ -27,8 +27,9 @@ depth-of-field add-on that speaks IGCS — iMMERSE Parallax DoF, or Otis_Inf's
 [IgcsConnector](https://github.com/FransBouma/IgcsConnector). The plugin does nothing on
 its own; it exists so those can drive the camera.
 
-Type `/camtools` to check the connection. Two green lines mean it worked: the IGCS
-exports are live, and an add-on has found them.
+Type `/camtools` in the world, not at the title screen, to check the connection. Three
+green lines mean it is ready: the IGCS exports are live, an add-on has found them, and the
+camera hook is installed. The hook line goes grey when the game is not updating the camera.
 
 ## How it works
 
@@ -144,8 +145,8 @@ The build also runs `tests/IgcsBridgeHarness`, which exercises the add-on bounda
 without needing the game: it registers callbacks the way the plugin does, then discovers
 and calls the exports the way an add-on does. Marshalling mistakes there produce
 plausible-looking garbage rather than a crash, so they are worth catching on the desktop.
-It also checks the aperture warning's logic and wording, by compiling in the two
-Dalamud-free source files that hold them.
+It also checks the aperture warning's logic and wording, and the decision of when the
+camera hook has to move, by compiling in the three Dalamud-free source files that hold them.
 
 ## Status
 

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Numerics;
 using Dalamud.Hooking;
@@ -73,10 +74,19 @@ internal sealed unsafe class CameraController : IDisposable
     /// <summary>Minimum gap between camera-update error logs, in milliseconds.</summary>
     private const long ErrorLogIntervalMs = 60_000;
 
-    private Hook<CameraUpdateDelegate>? updateHook;
-    private bool hookAbandoned;
+    // One hook per distinct update address, of which only one is enabled at a time. Kept
+    // rather than disposed when the camera changes: with Dalamud's default backend,
+    // disposing a hook only disables it and never removes the patch, so recreating one on
+    // every logout would stack patches on the same function. Game thread only, as is the
+    // set of addresses that would not hook.
+    private readonly Dictionary<nint, Hook<CameraUpdateDelegate>> retainedHooks = [];
+    private readonly HashSet<nint> failedUpdates = [];
+
     private bool waitingLogged;
-    private long lastErrorLogMs = long.MinValue;
+
+    // Zero, not long.MinValue, for the overflow reason given on lastUpdateMs: the elapsed
+    // time would come out negative and no error would ever be logged.
+    private long lastErrorLogMs;
 
     // The game's code section, used to sanity-check addresses read out of the camera's
     // vtable before handing them to the hooking library.
@@ -87,6 +97,16 @@ internal sealed unsafe class CameraController : IDisposable
     // the game thread, so every one of these crosses a thread boundary.
     private bool armed;
     private bool holding;
+
+    // The active camera's update address as of the last tick, and the one the live hook
+    // sits on. Both are raw vtable values. The hook's own Address is not compared, because
+    // Dalamud follows jumps when another plugin has patched the function first, and a
+    // mismatch that never resolves would move the hook every frame.
+    private nint activeUpdate;
+    private bool activeUpdateFailed;
+    private nint hookedUpdate;
+    private long hookMovedMs;
+
     private Vector3 sessionOffset;
     private float? fovOverrideRadians;
 
@@ -129,9 +149,8 @@ internal sealed unsafe class CameraController : IDisposable
     /// How long a snapshot stays usable without the camera update refreshing it.
     /// </summary>
     /// <remarks>
-    /// The detour is bound to one camera type's vtable slot. If the active camera changes
-    /// to a type that does not share it -- a cutscene or lobby camera -- the detour stops
-    /// firing and nothing else notices. Without an expiry the last snapshot would stay
+    /// The hook follows the active camera, but there is not always one to follow, and a
+    /// camera type can refuse to be hooked. Without an expiry the last snapshot would stay
     /// marked valid forever, so we would keep publishing a camera position from minutes
     /// ago and would happily start a session against it.
     /// </remarks>
@@ -220,13 +239,28 @@ internal sealed unsafe class CameraController : IDisposable
     }
 
     /// <summary>
-    /// Whether the update hook is installed. Surfaced because without it the camera can be
-    /// read but not driven, and that difference is invisible until a stack fails.
+    /// Whether the update hook is on the camera in use and firing. Surfaced because without
+    /// that the camera can be read but not driven, and the difference is invisible until a
+    /// stack fails.
     /// </summary>
-    public bool HookInstalled => this.updateHook is not null;
+    /// <remarks>
+    /// Evaluated on each read rather than stored by the tick. The tick runs before the
+    /// camera update, so after one long frame a stored value would briefly call a healthy
+    /// hook silent.
+    /// </remarks>
+    public CameraHookStatus HookStatus
+    {
+        get { lock (this.gate) { return this.HookStatusLocked(); } }
+    }
 
-    /// <summary>Whether hooking failed outright and will not be retried.</summary>
-    public bool HookAbandoned => this.hookAbandoned;
+    private CameraHookStatus HookStatusLocked()
+        => CameraHookPolicy.Evaluate(
+            this.activeUpdate,
+            this.hookedUpdate,
+            this.activeUpdateFailed,
+            Environment.TickCount64,
+            this.hookMovedMs,
+            this.lastDetourMs);
 
     /// <summary>
     /// Sets whether add-ons may drive the camera. Driven automatically from the game
@@ -381,20 +415,42 @@ internal sealed unsafe class CameraController : IDisposable
     }
 
     /// <summary>
-    /// Installs the update hook once a camera exists. Called every frame until it takes;
-    /// there is no camera to read a vtable from until the player is in the world.
+    /// Keeps the update hook on the active camera. Called every frame: a camera already
+    /// exists at the title screen, but it is the lobby camera, whose Update is not the one
+    /// the world camera uses.
     /// </summary>
+    /// <remarks>
+    /// Moves even while an add-on session is running. A move touches neither the hold nor
+    /// the session, so what the add-on believes stays true; refusing to move would leave
+    /// the camera undriven while we went on publishing steps it never took.
+    /// </remarks>
     public void EnsureHooked()
     {
-        if (this.updateHook is not null || this.hookAbandoned)
+        var address = this.ReadActiveUpdateAddress();
+
+        CameraHookStatus status;
+        lock (this.gate)
         {
-            return;
+            // Recorded before anything can return, so that losing the camera cannot leave
+            // the status line vouching for the previous one.
+            this.activeUpdate = address;
+            this.activeUpdateFailed = this.failedUpdates.Contains(address);
+            status = this.HookStatusLocked();
         }
 
+        if (status == CameraHookStatus.NeedsHook && this.TryEnableHook(address))
+        {
+            this.SwitchTo(address);
+        }
+    }
+
+    /// <summary>The active camera's update function, or 0 if there is none to hook.</summary>
+    private nint ReadActiveUpdateAddress()
+    {
         var camera = GetActiveCamera();
         if (camera is null)
         {
-            return;
+            return 0;
         }
 
         // A camera object exists well before it is usable -- at the title screen and
@@ -406,28 +462,121 @@ internal sealed unsafe class CameraController : IDisposable
         if (!this.IsGameCode((nint)vtable))
         {
             this.NoteWaiting();
-            return;
+            return 0;
         }
 
-        var updateAddress = vtable[UpdateVTableIndex];
-        if (!this.IsGameCode(updateAddress))
+        var address = vtable[UpdateVTableIndex];
+        if (!this.IsGameCode(address))
         {
             this.NoteWaiting();
-            return;
+            return 0;
         }
+
+        return address;
+    }
+
+    /// <summary>Enables the hook for an address, creating it the first time.</summary>
+    private bool TryEnableHook(nint address)
+    {
+        this.retainedHooks.TryGetValue(address, out var hook);
 
         try
         {
-            this.updateHook = this.interop.HookFromAddress<CameraUpdateDelegate>(updateAddress, this.UpdateDetour);
-            this.updateHook.Enable();
-            this.log.Information($"Hooked CameraBase::Update at 0x{updateAddress:X}");
+            var created = hook is null;
+            hook ??= this.CreateHook(address);
+
+            if (!hook.IsEnabled)
+            {
+                hook.Enable();
+            }
+
+            this.retainedHooks[address] = hook;
+
+            if (created)
+            {
+                this.log.Information($"Hooked CameraBase::Update at 0x{address:X}");
+            }
+
+            return true;
         }
         catch (Exception ex)
         {
             // A validated address that still will not hook is a real failure, not a
-            // timing problem, so stop retrying and say so.
-            this.hookAbandoned = true;
-            this.log.Error(ex, "Failed to hook CameraBase::Update; add-on sessions will not be able to drive the camera.");
+            // timing problem, so stop retrying this one and say so. Only this one: other
+            // camera types have their own function and may hook perfectly well.
+            this.retainedHooks.Remove(address);
+            this.failedUpdates.Add(address);
+
+            lock (this.gate)
+            {
+                this.activeUpdateFailed = true;
+            }
+
+            this.log.Error(ex, $"Failed to hook CameraBase::Update at 0x{address:X}; add-on sessions will not be able to drive this camera.");
+
+            try
+            {
+                hook?.Dispose();
+            }
+            catch (Exception disposeEx)
+            {
+                this.log.Warning(disposeEx, "Could not dispose the camera hook that failed.");
+            }
+
+            return false;
+        }
+    }
+
+    /// <summary>Creates a hook whose detour is bound to that hook.</summary>
+    /// <remarks>
+    /// Each detour carries its own hook rather than reading a shared field, which after a
+    /// move could call through to a different camera type's function.
+    /// <para>
+    /// Reloaded's constructor briefly activates the hook before HookFromAddress returns, so
+    /// the captured variable is still null at that moment. It is never seen as null because
+    /// creation and the camera update run on the same thread.
+    /// </para>
+    /// </remarks>
+    private Hook<CameraUpdateDelegate> CreateHook(nint address)
+    {
+        Hook<CameraUpdateDelegate>? hook = null;
+        hook = this.interop.HookFromAddress<CameraUpdateDelegate>(
+            address,
+            camera => this.UpdateDetour(hook!, address, camera));
+        return hook;
+    }
+
+    /// <summary>Makes an already enabled hook the live one and retires the previous.</summary>
+    private void SwitchTo(nint address)
+    {
+        nint previous;
+        lock (this.gate)
+        {
+            previous = this.hookedUpdate;
+            this.hookedUpdate = address;
+            this.hookMovedMs = Environment.TickCount64;
+
+            // Forget the previous hook's firing, so that this frame's tick can apply a hold
+            // at once instead of assuming the camera update is about to.
+            this.lastDetourMs = 0;
+        }
+
+        if (previous == 0)
+        {
+            return;
+        }
+
+        this.log.Information($"Camera hook moved from 0x{previous:X} to 0x{address:X}");
+
+        try
+        {
+            this.retainedHooks[previous].Disable();
+        }
+        catch (Exception ex)
+        {
+            // Harmless beyond the cost of the call: its detour sees that it is no longer
+            // the live one and only passes through.
+            this.log.Warning(ex, $"Could not disable the previous camera hook at 0x{previous:X}.");
         }
     }
 
@@ -442,17 +591,30 @@ internal sealed unsafe class CameraController : IDisposable
         this.log.Debug("Camera is not ready yet; waiting for a valid camera to hook.");
     }
 
-    private void UpdateDetour(GameCameraBase* camera)
+    private void UpdateDetour(Hook<CameraUpdateDelegate> hook, nint address, GameCameraBase* camera)
     {
-        this.updateHook!.Original(camera);
-
-        lock (this.gate)
-        {
-            this.lastDetourMs = Environment.TickCount64;
-        }
-
         try
         {
+            // DisposeSafe, because an unload can dispose the hook with a call in progress.
+            hook.OriginalDisposeSafe(camera);
+
+            // Camera types can share one update function. A camera nobody is looking
+            // through must not count as evidence that the active one is being updated.
+            if (camera != GetActiveCamera())
+            {
+                return;
+            }
+
+            lock (this.gate)
+            {
+                if (address != this.hookedUpdate)
+                {
+                    return;
+                }
+
+                this.lastDetourMs = Environment.TickCount64;
+            }
+
             this.RefreshAndApply(camera);
         }
         catch (Exception ex)
@@ -622,8 +784,35 @@ internal sealed unsafe class CameraController : IDisposable
 
     public void Dispose()
     {
-        this.updateHook?.Disable();
-        this.updateHook?.Dispose();
-        this.updateHook = null;
+        // First, so that a detour already in progress applies nothing on its way out.
+        lock (this.gate)
+        {
+            this.hookedUpdate = 0;
+        }
+
+        foreach (var hook in this.retainedHooks.Values)
+        {
+            // Separately, so that one refusal neither skips that hook's disposal nor
+            // leaves the remaining hooks enabled in an unloaded plugin.
+            try
+            {
+                hook.Disable();
+            }
+            catch (Exception ex)
+            {
+                this.log.Warning(ex, "Could not disable a camera hook during unload.");
+            }
+
+            try
+            {
+                hook.Dispose();
+            }
+            catch (Exception ex)
+            {
+                this.log.Warning(ex, "Could not dispose a camera hook during unload.");
+            }
+        }
+
+        this.retainedHooks.Clear();
     }
 }
