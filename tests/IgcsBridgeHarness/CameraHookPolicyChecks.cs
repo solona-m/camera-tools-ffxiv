@@ -90,6 +90,8 @@ internal static class CameraHookPolicyChecks
             CameraHookStatus.NotFiring, World, World, false, T - 1001, T - 1500);
         Expect("[EDGE-camera-hook-follow-11] a firing no later than the move does not count",
             CameraHookStatus.Waiting, World, World, false, T - 10, T - 10);
+        Expect("[EDGE-camera-hook-follow-11] a firing after the move counts at once",
+            CameraHookStatus.OnActiveCamera, World, World, false, T - 10, T - 5);
         Expect("[EDGE-camera-hook-follow-12] slow frames stay green",
             CameraHookStatus.OnActiveCamera, World, World, false, T - 5000, T - 1000);
     }

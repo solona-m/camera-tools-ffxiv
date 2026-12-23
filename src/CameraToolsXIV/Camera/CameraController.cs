@@ -183,15 +183,16 @@ internal sealed unsafe class CameraController : IDisposable
         }
         catch (Exception ex)
         {
-            // Without the range we cannot validate, so fall back to attempting the hook
-            // and letting it fail loudly rather than silently never hooking.
-            this.log.Warning(ex, "Could not determine the game module range; hook address validation is disabled.");
+            // Without the range nothing read out of a camera can be validated, and the
+            // vtable is read every frame, zone loads included. Following a pointer that is
+            // not real yet is an access violation no catch can stop, so do not hook at all.
+            this.log.Error(ex, "Could not determine the game module range; add-on sessions will not be able to drive the camera.");
         }
     }
 
     /// <summary>Whether an address plausibly points at game code.</summary>
     private bool IsGameCode(nint address)
-        => this.moduleEnd == 0 || (address >= this.moduleStart && address < this.moduleEnd);
+        => address >= this.moduleStart && address < this.moduleEnd;
 
     /// <summary>
     /// The camera as the game last rendered it, or <see cref="CameraSnapshot.Invalid"/> if
@@ -226,7 +227,7 @@ internal sealed unsafe class CameraController : IDisposable
     }
 
     /// <summary>
-    /// Whether the game is still calling the camera update this detour sits on.
+    /// Whether the game is still calling the update this detour sits on for the active camera.
     /// </summary>
     /// <remarks>
     /// Worth surfacing rather than inferring. A camera that has stopped moving looks the
