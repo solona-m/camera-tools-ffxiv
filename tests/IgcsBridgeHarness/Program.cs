@@ -83,6 +83,10 @@ Console.WriteLine();
 Console.WriteLine("Aperture warning");
 ApertureWatchChecks.Run(Check);
 
+Console.WriteLine();
+Console.WriteLine("Camera hook");
+CameraHookPolicyChecks.Run(Check);
+
 // --- The add-on's side: discover by module scan, then drive the camera -------------
 
 nint discovered = nint.Zero;
