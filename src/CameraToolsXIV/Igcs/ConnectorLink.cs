@@ -45,7 +45,14 @@ internal sealed unsafe class ConnectorLink : IDisposable
     /// pointer dangles. Holding a reference means the module stays mapped until we let go.
     /// A connection is never recorded without one.
     /// </param>
-    private sealed record Connection(string ModuleName, nint Buffer, nint PinnedHandle);
+    private sealed record Connection(string ModuleName, nint Buffer, nint PinnedHandle)
+    {
+        /// <summary>How often its starting values have been attempted.</summary>
+        public int DofDefaultsRuns { get; set; }
+
+        /// <summary>How the last attempt went; null before the first.</summary>
+        public DofDefaultsResult? DofDefaults { get; set; }
+    }
 
     private readonly IPluginLog log;
     private readonly Stopwatch sinceLastScan = Stopwatch.StartNew();
@@ -77,6 +84,7 @@ internal sealed unsafe class ConnectorLink : IDisposable
 
     private volatile bool connected;
     private volatile string? connectedModule;
+    private volatile bool dofDefaultsSet;
     private volatile bool disposed;
     private bool layoutVerified;
     private bool layoutValid;
@@ -89,9 +97,18 @@ internal sealed unsafe class ConnectorLink : IDisposable
     /// <summary>Names of the connected add-ons, composed once per connection.</summary>
     public string? ConnectedModule => this.connectedModule;
 
-    /// <summary>Looks for connectable add-ons, rate-limited so it can be called every frame.</summary>
-    public void TryConnect()
+    /// <summary>Whether Parallax DoF is connected and starts from our recommended values.</summary>
+    public bool DofDefaultsSet => this.dofDefaultsSet;
+
+    /// <summary>
+    /// Looks for connectable add-ons, rate-limited so it can be called every frame, and sets
+    /// the starting values of any that have just connected.
+    /// </summary>
+    public void TryConnect(bool sessionActive)
     {
+        // Ahead of the rate limit: the second run has to follow the first by a tick.
+        this.ApplyDofDefaults(sessionActive);
+
         if (this.disposed || this.sinceLastScan.Elapsed < RescanInterval)
         {
             return;
@@ -118,6 +135,84 @@ internal sealed unsafe class ConnectorLink : IDisposable
         catch (Exception ex)
         {
             this.log.Debug(ex, "Module scan for a camera tools connector failed.");
+        }
+    }
+
+    /// <summary>Gives each connection the runs it is owed of <see cref="ParallaxDofDefaults"/>.</summary>
+    /// <remarks>
+    /// Under the lock, unlike connecting: it calls no foreign code, and the lock is what
+    /// keeps disposal from releasing the module while it is being written to.
+    /// </remarks>
+    private void ApplyDofDefaults(bool sessionActive)
+    {
+        List<(string Module, DofDefaultsResult Result, string Detail)>? news = null;
+
+        lock (this.gate)
+        {
+            if (this.disposed)
+            {
+                return;
+            }
+
+            foreach (var connection in this.connections)
+            {
+                if (!ParallaxDofDefaults.ShouldRun(connection.DofDefaultsRuns, sessionActive))
+                {
+                    continue;
+                }
+
+                // Counted first, so that a run that throws is not repeated every frame.
+                connection.DofDefaultsRuns++;
+
+                DofDefaultsResult result;
+                string detail;
+                try
+                {
+                    result = ParallaxDofDefaults.Apply(connection.PinnedHandle, out detail);
+                }
+                catch (Exception ex)
+                {
+                    result = DofDefaultsResult.Refused;
+                    detail = ex.ToString();
+                }
+
+                var previous = connection.DofDefaults;
+                connection.DofDefaults = result;
+
+                if (result is DofDefaultsResult.Applied or DofDefaultsResult.AlreadySet)
+                {
+                    this.dofDefaultsSet = true;
+                }
+
+                // Applied turning into AlreadySet is the second run finding what the first did.
+                if (result != previous &&
+                    (previous, result) != (DofDefaultsResult.Applied, DofDefaultsResult.AlreadySet))
+                {
+                    (news ??= []).Add((connection.ModuleName, result, detail));
+                }
+            }
+        }
+
+        if (news is null)
+        {
+            return;
+        }
+
+        foreach (var (module, result, detail) in news)
+        {
+            var message = $"Depth-of-field starting values for {module}: {result} ({detail}).";
+            switch (result)
+            {
+                case DofDefaultsResult.Refused:
+                    this.log.Warning(message);
+                    break;
+                case DofDefaultsResult.NotFound:
+                    this.log.Debug(message);
+                    break;
+                default:
+                    this.log.Information(message);
+                    break;
+            }
         }
     }
 
@@ -360,6 +455,7 @@ internal sealed unsafe class ConnectorLink : IDisposable
             this.disposed = true;
             this.connected = false;
             this.connectedModule = null;
+            this.dofDefaultsSet = false;
 
             // Collect the handles and drop the connections inside the lock, so a publish
             // in flight on the game thread has finished before any buffer stops being

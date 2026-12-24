@@ -20,7 +20,7 @@ internal static class ApertureWatchChecks
         var watch = new ApertureWatch();
         watch.Observe(1f, 0f, T0);
         var status = watch.Status(T0);
-        check("[AC-blur-radius-warning-1] default radius step is flagged",
+        check("[AC-blur-radius-warning-1] [AC-dof-starting-values-6] default radius step is flagged",
             status.Warn && status.Step == 1f, $"got {status}");
 
         // A preview that sends its step once must not lose its warning just because
@@ -56,7 +56,7 @@ internal static class ApertureWatchChecks
             first == 1f && second is null, $"first {first}, second {second}");
 
         var chat = ParallaxDofGuidance.ChatMessage(1f);
-        check("[AC-blur-radius-warning-2] chat message names Blur Radius, 0.003, /camtools and the step",
+        check("[AC-blur-radius-warning-2] [AC-dof-starting-values-6] chat message names Blur Radius, 0.003, /camtools and the step",
             ContainsAll(chat, "Blur Radius", "0.003", "/camtools", "1.00"), chat);
 
         // --- Not flagging ------------------------------------------------------------
@@ -124,7 +124,7 @@ internal static class ApertureWatchChecks
         (string, string)[] expected =
         [
             ("Accumulation Init / Delay", "4 frames each"),
-            ("Rangefinder Focus", "~15.1 (per shot)"),
+            ("Rangefinder Focus", "15 (adjust per shot)"),
             ("Blur Radius", "0.003"),
             ("Bokeh Intensity / Gamma / Colour", "0.550 / 0.580 / 0.370"),
             ("Aperture", "Circular, aspect 1.000"),
