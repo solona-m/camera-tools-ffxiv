@@ -169,12 +169,12 @@ rebindable hotkeys.
 
 ### Suggested Parallax DoF settings
 
-A starting point that produces a clean stack in Group Pose. The only value here that is
-really *about FFXIV* is the blur radius; the rest is taste.
+A starting point that produces a clean stack in Group Pose. The values that are really
+*about FFXIV* are the blur radius and the accumulation frames; the rest is taste.
 
 | Setting | Value |
 |---|---|
-| Accumulation Init / Delay | 4 frames each |
+| **Accumulation Interval / Delay** | **4 frames each** |
 | Rangefinder Focus | 15 (adjust per shot) |
 | **Blur Radius** | **0.003** |
 | Bokeh Intensity / Gamma / Colour | 0.550 / 0.580 / 0.370 |
@@ -188,14 +188,20 @@ whose units are far smaller. A metre of baseline sees *behind* your subject: you
 separate exposures rather than a blur, and no focus setting rescues it, because the
 parallax is real. **0.003 is about three millimetres**, which is a lens.
 
-**Blur Radius and Rangefinder Focus are set for you.** Parallax DoF does not save its
-settings, so it starts from its own defaults every launch. When the plugin connects it
-replaces those two defaults in the add-on's memory, so the sliders start at 0.003 and 15
-and resetting one returns there. A value you have changed is never overwritten (short of
-typing exactly 1.0 or 0 before the plugin has connected, which looks untouched), and none
-of the add-on's files are touched. If a new version of the add-on is not recognised the plugin
-changes nothing, and the window asks you to type the values in. The other rows are always
-yours to set. See [ADR 0002](docs/adr/0002-set-parallax-dof-starting-values-in-memory.md).
+**If everything is blurred, your subject included, check the accumulation frames.** At
+Parallax DoF's default of 1 it captures each sample one frame after asking for the camera
+move, before the game has drawn it. Every sample is then lined up for the wrong camera
+position, and no focus setting fixes that.
+
+**The first three rows are set for you.** Parallax DoF does not save its settings, so it
+starts from its own defaults every launch. When the plugin connects it replaces those
+defaults in the add-on's memory, so the sliders start at 4, 4, 15 and 0.003. Resetting Blur
+Radius or Rangefinder Focus returns there too; the accumulation sliders have no reset. A
+value you have changed is never overwritten (short of typing exactly the factory value
+before the plugin has connected, which looks untouched), and none of the add-on's files are
+touched. If a new version of the add-on is not recognised the plugin changes nothing, and
+the window asks you to type the values in. The other rows are always yours to set. See
+[ADR 0002](docs/adr/0002-set-parallax-dof-starting-values-in-memory.md).
 
 As a safety net, whenever an add-on steps the camera more than 0.1
 world units, the plugin window shows a red warning (and posts once to chat) telling you to
