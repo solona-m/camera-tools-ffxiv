@@ -19,7 +19,8 @@ When applying the four methods, give explicit attention to:
   adding a hook need a graceful "unavailable" path, not a load failure.
 - **Things the plugin cannot control** — Parallax DoF's own settings, ReShade
   presets and V-Sync are outside the plugin. Plans that assume they can be read
-  or written need evidence, not inference.
+  or written need evidence, not inference. The two starting values covered by
+  ADR 0002 are the one evidenced exception.
 - **In-game-only verification** — most behaviour cannot be tested off the
   game. Plans should say which acceptance criteria are harness-tested and
   which need a manual in-game check, and keep testable logic out of hook code.

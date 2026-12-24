@@ -153,7 +153,7 @@ public sealed class Plugin : IDalamudPlugin
         }
 
         this.camera!.EnsureHooked();
-        this.connector!.TryConnect();
+        this.connector!.TryConnect(this.session!.Active);
 
         // Read the camera here as well as from the update hook. The hook is required to
         // *write* during a stack, but nothing about reading needs it, and tying both to it

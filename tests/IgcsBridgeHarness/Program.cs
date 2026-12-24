@@ -87,6 +87,10 @@ Console.WriteLine();
 Console.WriteLine("Camera hook");
 CameraHookPolicyChecks.Run(Check);
 
+Console.WriteLine();
+Console.WriteLine("Depth-of-field starting values");
+ParallaxDofDefaultsChecks.Run(Check);
+
 // --- The add-on's side: discover by module scan, then drive the camera -------------
 
 nint discovered = nint.Zero;

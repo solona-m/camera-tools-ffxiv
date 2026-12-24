@@ -16,6 +16,7 @@
   <ItemGroup>
     <Compile Include="..\..\src\CameraToolsXIV\Camera\CameraHookPolicy.cs" Link="Linked\CameraHookPolicy.cs" />
     <Compile Include="..\..\src\CameraToolsXIV\Igcs\ApertureWatch.cs" Link="Linked\ApertureWatch.cs" />
+    <Compile Include="..\..\src\CameraToolsXIV\Igcs\ParallaxDofDefaults.cs" Link="Linked\ParallaxDofDefaults.cs" />
     <Compile Include="..\..\src\CameraToolsXIV\Igcs\ParallaxDofGuidance.cs" Link="Linked\ParallaxDofGuidance.cs" />
   </ItemGroup>
 

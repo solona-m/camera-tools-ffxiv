@@ -102,7 +102,7 @@ The only automated test is `tests/IgcsBridgeHarness`, a console program that
 loads `IgcsBridge.dll`, registers callbacks like the plugin does, and calls the
 exports like an add-on does. It also links in Dalamud-free plugin sources
 (`Igcs/ApertureWatch.cs`, `Igcs/ParallaxDofGuidance.cs`,
-`Camera/CameraHookPolicy.cs`) and checks them; keep such files free of Dalamud
+`Igcs/ParallaxDofDefaults.cs`, `Camera/CameraHookPolicy.cs`) and checks them; keep such files free of Dalamud
 usings. `build/build.ps1` runs it after building. Game behaviour (hooks, camera,
 freeze) can only be verified in-game via `./build/build.ps1 -Deploy`.
 
@@ -114,6 +114,8 @@ game rather than failing visibly.
 - Game hooks: `src/CameraToolsXIV/Camera/CameraController.cs` (CameraBase::Update
   detour, vtable hook), `src/CameraToolsXIV/World/PhysicsFreeze.cs` (signature
   hook), `src/CameraToolsXIV/World/WorldPause.cs` (frame-delta pause)
+- Writes to another module's memory:
+  `src/CameraToolsXIV/Igcs/ParallaxDofDefaults.cs` (see ADR 0002)
 
 ## Review & Planning Guidance
 

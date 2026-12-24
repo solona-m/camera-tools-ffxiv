@@ -125,9 +125,7 @@ internal sealed class MainWindow : Window
         }
 
         ImGui.PushStyleColor(ImGuiCol.Text, Muted);
-        ImGui.TextWrapped(
-            "Type these into Parallax DoF's own window. This plugin cannot set them: the " +
-            "add-on does not save its settings anywhere the plugin can reach.");
+        ImGui.TextWrapped(ParallaxDofGuidance.DefaultsNote(this.connector.DofDefaultsSet));
         ImGui.PopStyleColor();
     }
 

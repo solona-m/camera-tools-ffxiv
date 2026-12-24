@@ -146,7 +146,8 @@ without needing the game: it registers callbacks the way the plugin does, then d
 and calls the exports the way an add-on does. Marshalling mistakes there produce
 plausible-looking garbage rather than a crash, so they are worth catching on the desktop.
 It also checks the aperture warning's logic and wording, and the decision of when the
-camera hook has to move, by compiling in the three Dalamud-free source files that hold them.
+camera hook has to move, and setting Parallax DoF's starting values in a synthetic module,
+by compiling in the four Dalamud-free source files that hold them.
 
 ## Status
 
@@ -174,7 +175,7 @@ really *about FFXIV* is the blur radius; the rest is taste.
 | Setting | Value |
 |---|---|
 | Accumulation Init / Delay | 4 frames each |
-| Rangefinder Focus | ~15.1 (per shot) |
+| Rangefinder Focus | 15 (adjust per shot) |
 | **Blur Radius** | **0.003** |
 | Bokeh Intensity / Gamma / Colour | 0.550 / 0.580 / 0.370 |
 | Aperture | Circular, aspect 1.000 |
@@ -187,8 +188,15 @@ whose units are far smaller. A metre of baseline sees *behind* your subject: you
 separate exposures rather than a blur, and no focus setting rescues it, because the
 parallax is real. **0.003 is about three millimetres**, which is a lens.
 
-Parallax DoF does not save its settings anywhere the plugin can reach, so the plugin cannot
-set this for you. What it does instead: whenever an add-on steps the camera more than 0.1
+**Blur Radius and Rangefinder Focus are set for you.** Parallax DoF does not save its
+settings, so it starts from its own defaults every launch. When the plugin connects it
+replaces those two defaults in the add-on's memory, so the sliders start at 0.003 and 15
+and resetting one returns there. A value you have changed is never overwritten, and none of
+the add-on's files are touched. If a new version of the add-on is not recognised the plugin
+changes nothing, and the window asks you to type the values in. The other rows are always
+yours to set. See [ADR 0002](docs/adr/0002-set-parallax-dof-starting-values-in-memory.md).
+
+As a safety net, whenever an add-on steps the camera more than 0.1
 world units, the plugin window shows a red warning (and posts once to chat) telling you to
 set Blur Radius to 0.003, and the window's "Recommended Parallax DoF settings" section lists
 this table. Keep the two in step — the values live in `ParallaxDofGuidance`.
