@@ -200,7 +200,8 @@ Radius or Rangefinder Focus returns there too; the accumulation sliders have no 
 value you have changed is never overwritten (short of typing exactly the factory value
 before the plugin has connected, which looks untouched), and none of the add-on's files are
 touched. If a new version of the add-on is not recognised the plugin changes nothing, and
-the window asks you to type the values in. The other rows are always yours to set. See [ADR 0002](docs/adr/0002-set-parallax-dof-starting-values-in-memory.md).
+the window asks you to type the values in. The other rows are always yours to set. See
+[ADR 0002](docs/adr/0002-set-parallax-dof-starting-values-in-memory.md).
 
 As a safety net, whenever an add-on steps the camera more than 0.1
 world units, the plugin window shows a red warning (and posts once to chat) telling you to

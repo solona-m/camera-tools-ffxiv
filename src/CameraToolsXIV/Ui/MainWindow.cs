@@ -93,7 +93,7 @@ internal sealed class MainWindow : Window
     /// </summary>
     /// <remarks>
     /// Collapsed by default: the window is already long, and the warning above names the
-    /// one value that matters most without needing this opened.
+    /// one value it is about without needing this opened.
     /// </remarks>
     private void DrawRecommendedSettings()
     {

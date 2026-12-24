@@ -84,7 +84,7 @@ internal static unsafe class ParallaxDofDefaults
 
     private const int HeaderBytes = 0x1000;
 
-    // Parallax DoF's sections are far below both. The limits only stop an unrelated add-on
+    // Parallax DoF's sections are far below these. The limits only stop an unrelated add-on
     // with a huge one from costing a visible hitch.
     private const long MaxWritableSection = 1L << 20;
     private const long MaxReadOnlySection = 16L << 20;
@@ -193,8 +193,14 @@ internal static unsafe class ParallaxDofDefaults
             return DofDefaultsResult.AlreadySet;
         }
 
-        detail += $", {IntervalLabel}: {SetFrames(accumulation)}, " +
-            $"{DelayLabel}: {SetFrames(accumulation + sizeof(int))}";
+        // Zero if both defaults were ours when read, yet one was claimed just now. Nothing is
+        // known to do that, but writing to address zero would take the game down.
+        if (accumulation != 0)
+        {
+            detail += $", {IntervalLabel}: {SetFrames(accumulation)}, " +
+                $"{DelayLabel}: {SetFrames(accumulation + sizeof(int))}";
+        }
+
         return DofDefaultsResult.Applied;
     }
 

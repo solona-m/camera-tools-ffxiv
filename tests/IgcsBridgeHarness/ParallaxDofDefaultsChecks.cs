@@ -190,6 +190,17 @@ internal static unsafe class ParallaxDofDefaultsChecks
                 $"{locked}: {lockedDetail}; {hidden}: {hiddenDetail}");
         }
 
+        using (var addon = new FakeAddon())
+        {
+            var before = addon.Snapshot();
+            addon.ProtectCode(FakeAddon.NoAccess);
+            var result = ParallaxDofDefaults.Apply(addon.Base, out var detail);
+            addon.ProtectCode(FakeAddon.ReadOnly);
+            check("[AC-dof-accumulation-defaults-3] code that cannot be read is refused, not faulted on",
+                result == DofDefaultsResult.Refused && detail.Contains("code section could not be read")
+                    && before.AsSpan().SequenceEqual(addon.Snapshot()), $"{result}: {detail}");
+        }
+
         // --- When it runs ------------------------------------------------------------
 
         using (var addon = new FakeAddon())
@@ -463,6 +474,8 @@ internal static unsafe class ParallaxDofDefaultsChecks
         }
 
         public void ProtectData(uint protection) => VirtualProtect((nint)this.At(Data), DataSize, protection, out _);
+
+        public void ProtectCode(uint protection) => VirtualProtect((nint)this.At(Code), 0x1000, protection, out _);
 
         public void ProtectPair(uint protection) => VirtualProtect((nint)this.At(PairPage), 0x1000, protection, out _);
 

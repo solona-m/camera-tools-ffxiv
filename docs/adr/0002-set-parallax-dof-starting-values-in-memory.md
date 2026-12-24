@@ -8,7 +8,7 @@ Accepted
 
 Parallax DoF starts every launch with a Blur Radius of 1.0, a one-metre lens in
 FFXIV's units, a Rangefinder Focus of 0, and an Accumulation Interval and Delay
-of 1 frame. Each ruins a stack here; at a delay of 1 the add-on captures samples
+of 1 frame. Together they ruin a stack here; at a delay of 1 the add-on captures samples
 before the game has drawn the camera move, which blurs everything. The add-on is
 closed, saves its settings nowhere, and offers no interface for setting them.
 Telling the user what to type was not enough.
