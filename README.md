@@ -191,8 +191,9 @@ parallax is real. **0.003 is about three millimetres**, which is a lens.
 **Blur Radius and Rangefinder Focus are set for you.** Parallax DoF does not save its
 settings, so it starts from its own defaults every launch. When the plugin connects it
 replaces those two defaults in the add-on's memory, so the sliders start at 0.003 and 15
-and resetting one returns there. A value you have changed is never overwritten, and none of
-the add-on's files are touched. If a new version of the add-on is not recognised the plugin
+and resetting one returns there. A value you have changed is never overwritten (short of
+typing exactly 1.0 or 0 before the plugin has connected, which looks untouched), and none
+of the add-on's files are touched. If a new version of the add-on is not recognised the plugin
 changes nothing, and the window asks you to type the values in. The other rows are always
 yours to set. See [ADR 0002](docs/adr/0002-set-parallax-dof-starting-values-in-memory.md).
 

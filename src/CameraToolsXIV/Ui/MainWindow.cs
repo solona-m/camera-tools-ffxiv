@@ -89,7 +89,7 @@ internal sealed class MainWindow : Window
     }
 
     /// <summary>
-    /// The values that produce a clean stack, for the user to type into Parallax DoF.
+    /// The values that produce a clean stack, and which of them the user has to type in.
     /// </summary>
     /// <remarks>
     /// Collapsed by default: the window is already long, and the warning above names the

@@ -139,9 +139,19 @@ internal static unsafe class ParallaxDofDefaultsChecks
             DofDefaultsResult.Refused, a => a.Default(FakeAddon.Blur) = 2f);
 
         ExpectUntouched("[EDGE-dof-starting-values-9] a vtable outside read-only data",
-            DofDefaultsResult.Refused, a => a.VTable(FakeAddon.Blur) = a.Base + FakeAddon.Data);
-        ExpectUntouched("[EDGE-dof-starting-values-9] a vtable that points at no code",
-            DofDefaultsResult.Refused, a => *(long*)a.At(FakeAddon.VTableRva) = a.Base + FakeAddon.Data);
+            DofDefaultsResult.Refused, a =>
+            {
+                // A perfectly good vtable, but for being in writable data.
+                Buffer.MemoryCopy(a.At(FakeAddon.VTableRva), a.At(FakeAddon.Data), 16, 16);
+                a.VTable(FakeAddon.Blur) = a.VTable(FakeAddon.Focus) = a.Base + FakeAddon.Data;
+            });
+        for (var entry = 0; entry < 2; entry++)
+        {
+            var rva = FakeAddon.VTableRva + (entry * 8);
+            ExpectUntouched($"[EDGE-dof-starting-values-9] a vtable whose entry {entry} is not code",
+                DofDefaultsResult.Refused, a => *(long*)a.At(rva) = a.Base + FakeAddon.Data);
+        }
+
         ExpectUntouched("[EDGE-dof-starting-values-9] settings of different types",
             DofDefaultsResult.Refused, a => a.VTable(FakeAddon.Focus) += 8);
         ExpectUntouched("[EDGE-dof-starting-values-9] a flag that is not a bool",
@@ -190,6 +200,17 @@ internal static unsafe class ParallaxDofDefaultsChecks
                 a.SectionSize(2) = FakeAddon.ImageSize - FakeAddon.Data;
             });
 
+        using (var addon = new FakeAddon())
+        {
+            addon.SectionSize(2) = FakeAddon.ImageSize - FakeAddon.Data;
+            var before = addon.Snapshot();
+            var result = ParallaxDofDefaults.Apply(addon.Base, out var detail);
+            check("[EDGE-dof-starting-values-17] a very large data section is skipped, and the log says so",
+                result == DofDefaultsResult.NotFound && detail.Contains("skipped .data")
+                    && before.AsSpan().SequenceEqual(addon.Snapshot()),
+                $"{result}: {detail}");
+        }
+
         // --- Wording -----------------------------------------------------------------
 
         var culture = CultureInfo.CurrentCulture;
@@ -218,7 +239,11 @@ internal static unsafe class ParallaxDofDefaultsChecks
             ParallaxDofGuidance.DefaultsNote(false).Contains("Type these"), ParallaxDofGuidance.DefaultsNote(false));
     }
 
-    /// <summary>A module in memory shaped like Parallax DoF: code, read-only data, data.</summary>
+    /// <summary>
+    /// A module in memory shaped like Parallax DoF: code, read-only data, data, and a section
+    /// that grants no access at all. The real one has such a section, .retplne, and every
+    /// check here depends on it being passed over.
+    /// </summary>
     private sealed class FakeAddon : IDisposable
     {
         public const uint NoAccess = 0x01;
@@ -231,6 +256,7 @@ internal static unsafe class ParallaxDofDefaultsChecks
         private const int Constants = 0x2000;
         public const int Data = 0x3000;
         private const int DataRawSize = 0x200;
+        private const int Sealed = 0x4000;
 
         public const int VTableRva = Constants + 0x100;
         public const int BlurNameRva = Constants + 0x200;
@@ -262,6 +288,7 @@ internal static unsafe class ParallaxDofDefaultsChecks
             this.WriteText(BlurLabelRva, "Blur Radius");
             this.WriteText(FocusLabelRva, "Rangefinder Focus Delta");
             this.WriteFactorySettings();
+            VirtualProtect((nint)this.At(Sealed), 0x1000, NoAccess, out _);
         }
 
         public nint Base => (nint)this.image;
@@ -286,7 +313,10 @@ internal static unsafe class ParallaxDofDefaultsChecks
         public byte[] Snapshot()
         {
             this.ProtectData(ReadWrite);
-            return new Span<byte>(this.image, ImageSize).ToArray();
+            VirtualProtect((nint)this.At(Sealed), 0x1000, ReadOnly, out _);
+            var bytes = new Span<byte>(this.image, ImageSize).ToArray();
+            VirtualProtect((nint)this.At(Sealed), 0x1000, NoAccess, out _);
+            return bytes;
         }
 
         public void ProtectData(uint protection) => VirtualProtect((nint)this.At(Data), 0x1000, protection, out _);
@@ -324,7 +354,7 @@ internal static unsafe class ParallaxDofDefaultsChecks
             *(int*)this.At(0x3C) = 0x80;            // where the PE signature is
             *(int*)this.At(0x80) = 0x4550;          // PE
             *(ushort*)this.At(0x84) = 0x8664;       // x64
-            *(ushort*)this.At(0x86) = 3;            // sections
+            *(ushort*)this.At(0x86) = 4;            // sections
             *(ushort*)this.At(0x94) = 240;          // optional header size
             *(ushort*)this.At(0x96) = 0x2022;       // a 64-bit DLL
 
@@ -339,6 +369,7 @@ internal static unsafe class ParallaxDofDefaultsChecks
             this.WriteSection(0, ".text", Code, 0x1000, 0x1000, 0x60000020);
             this.WriteSection(1, ".rdata", Constants, 0x1000, 0x1000, 0x40000040);
             this.WriteSection(2, ".data", Data, 0x1000, DataRawSize, 0xC0000040);
+            this.WriteSection(3, ".retplne", Sealed, 0xC8, 0x200, 0);
         }
 
         private void WriteSection(int index, string name, int rva, int size, int rawSize, uint traits)

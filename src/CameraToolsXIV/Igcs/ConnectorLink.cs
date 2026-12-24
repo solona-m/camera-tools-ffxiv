@@ -173,7 +173,7 @@ internal sealed unsafe class ConnectorLink : IDisposable
                 catch (Exception ex)
                 {
                     result = DofDefaultsResult.Refused;
-                    detail = ex.Message;
+                    detail = ex.ToString();
                 }
 
                 var previous = connection.DofDefaults;
