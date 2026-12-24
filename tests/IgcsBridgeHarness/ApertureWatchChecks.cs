@@ -123,7 +123,7 @@ internal static class ApertureWatchChecks
 
         (string, string)[] expected =
         [
-            ("Accumulation Init / Delay", "4 frames each"),
+            ("Accumulation Interval / Delay", "4 frames each"),
             ("Rangefinder Focus", "15 (adjust per shot)"),
             ("Blur Radius", "0.003"),
             ("Bokeh Intensity / Gamma / Colour", "0.550 / 0.580 / 0.370"),

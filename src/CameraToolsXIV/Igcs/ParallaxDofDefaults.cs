@@ -33,13 +33,19 @@ internal enum DofDefaultsResult
 /// Parallax DoF saves its settings nowhere and offers no way to set them, so this writes to
 /// them in its memory. Each is a static object that points at its own internal name, which
 /// is how it is found; see ADR 0002 for the layout and the evidence behind it. No address or
-/// version is assumed: unless both settings are recognised beyond doubt, nothing is written.
+/// version is assumed: unless every setting is recognised beyond doubt, nothing is written.
+/// </para>
+/// <para>
+/// The accumulation interval and delay are the exception: two bare integers with no name.
+/// They are found through the code that draws their sliders, which refers to each label and,
+/// between the two, to nothing else that is writable.
 /// </para>
 /// <para>
 /// The reset default is replaced as well as the value. That makes the add-on's own reset
 /// return to a usable number, and it records in the add-on itself that this instance has
 /// been dealt with, so a user who goes back to the factory value on purpose keeps it even
-/// across plugin reloads.
+/// across plugin reloads. The accumulation pair has no reset default, so it goes by the
+/// named settings': it is written only in the run that replaces one of those.
 /// </para>
 /// <para>
 /// Everything is read through ReadProcessMemory, because .NET cannot catch an access
@@ -53,6 +59,16 @@ internal static unsafe class ParallaxDofDefaults
     // Focus Delta"). Those are in the module too, but the settings do not point at them.
     private const string BlurRadiusName = "MMIGCS_BLUR_RADIUS";
     private const string RangefinderName = "MMIGCS_FOCUS_DELTA_RATIO";
+
+    // These two are the labels the add-on shows, because its code refers to them.
+    private const string IntervalLabel = "Accumulation Interval";
+    private const string DelayLabel = "Accumulation Delay";
+
+    // One after the other in memory, each an int. The limits are the sliders' own.
+    private const int AccumulationSize = 2 * sizeof(int);
+    private const int FactoryAccumulation = 1;
+    private const int MaxInterval = 16;
+    private const int MaxDelay = 32;
 
     private const float FactoryBlurRadius = 1f;
     private const float FactoryRangefinder = 0f;
@@ -72,6 +88,7 @@ internal static unsafe class ParallaxDofDefaults
     // with a huge one from costing a visible hitch.
     private const long MaxWritableSection = 1L << 20;
     private const long MaxReadOnlySection = 16L << 20;
+    private const long MaxExecutableSection = 16L << 20;
 
     /// <summary>Runs per connection: one to set the values and one to repair the flag.</summary>
     /// <remarks>
@@ -156,14 +173,29 @@ internal static unsafe class ParallaxDofDefaults
             return DofDefaultsResult.Refused;
         }
 
-        // Both are certain before either is touched.
+        // Only looked for while a write is owed. Afterwards the values are the user's, and
+        // need not even be ones the sliders allow.
+        long accumulation = 0;
+        if ((!HasDefault(blur, ParallaxDofGuidance.BlurRadius) ||
+             !HasDefault(rangefinder, ParallaxDofGuidance.RangefinderFocus)) &&
+            !TryFindAccumulation(readOnly, writable, executable, out accumulation, out detail))
+        {
+            return DofDefaultsResult.Refused;
+        }
+
+        // Everything is certain before anything is touched.
         var blurSet = Set(blur.Address, FactoryBlurRadius, ParallaxDofGuidance.BlurRadius);
         var rangefinderSet = Set(rangefinder.Address, FactoryRangefinder, ParallaxDofGuidance.RangefinderFocus);
 
         detail = $"{BlurRadiusName}: {blurSet}, {RangefinderName}: {rangefinderSet}";
-        return blurSet == SetOutcome.AlreadySet && rangefinderSet == SetOutcome.AlreadySet
-            ? DofDefaultsResult.AlreadySet
-            : DofDefaultsResult.Applied;
+        if (blurSet == SetOutcome.AlreadySet && rangefinderSet == SetOutcome.AlreadySet)
+        {
+            return DofDefaultsResult.AlreadySet;
+        }
+
+        detail += $", {IntervalLabel}: {SetFrames(accumulation)}, " +
+            $"{DelayLabel}: {SetFrames(accumulation + sizeof(int))}";
+        return DofDefaultsResult.Applied;
     }
 
     private enum SetOutcome
@@ -199,6 +231,138 @@ internal static unsafe class ParallaxDofDefaults
         return outcome;
     }
 
+    /// <summary>Sets an accumulation value, if it is still the factory one.</summary>
+    private static SetOutcome SetFrames(long address)
+        => Interlocked.CompareExchange(
+            ref *(int*)address, ParallaxDofGuidance.AccumulationFrames, FactoryAccumulation) == FactoryAccumulation
+            ? SetOutcome.ValueSet
+            : SetOutcome.UserValueKept;
+
+    /// <summary>Finds the accumulation interval, which the delay directly follows.</summary>
+    /// <remarks>
+    /// The add-on's window code loads the interval's label, the address of each value for its
+    /// slider, and the delay's label, in that order. So exactly two adjacent writable ints
+    /// referred to between the two labels are the pair, and anything else is not.
+    /// </remarks>
+    private static bool TryFindAccumulation(
+        List<Block> readOnly, List<Range> writable, List<Range> executable, out long address, out string problem)
+    {
+        address = 0;
+
+        var intervalLabels = FindString(readOnly, IntervalLabel);
+        var delayLabels = FindString(readOnly, DelayLabel);
+        var intervalSites = new List<long>();
+        var delaySites = new List<long>();
+        var values = new List<(long Site, long Target)>();
+
+        foreach (var range in executable)
+        {
+            var size = range.End - range.Start;
+            if (size > MaxExecutableSection || !TryRead(range.Start, size, out var code))
+            {
+                problem = "a code section could not be read";
+                return false;
+            }
+
+            foreach (var (site, target) in AddressLoads(range.Start, code))
+            {
+                if (intervalLabels.Contains(target))
+                {
+                    intervalSites.Add(site);
+                }
+                else if (delayLabels.Contains(target))
+                {
+                    delaySites.Add(site);
+                }
+                else if (writable.Exists(r => target >= r.Start && target < r.End))
+                {
+                    values.Add((site, target));
+                }
+            }
+        }
+
+        if (intervalSites.Count != 1 || delaySites.Count != 1)
+        {
+            problem = $"expected one use of each accumulation label, found {intervalSites.Count} and {delaySites.Count}";
+            return false;
+        }
+
+        var first = intervalSites[0];
+        var last = delaySites[0];
+        if (first >= last || !executable.Exists(r => first >= r.Start && last < r.End))
+        {
+            problem = "the accumulation labels are not used in the expected order";
+            return false;
+        }
+
+        var targets = new SortedSet<long>();
+        foreach (var (site, target) in values)
+        {
+            if (site > first && site < last)
+            {
+                targets.Add(target);
+            }
+        }
+
+        var start = targets.Min;
+        if (targets.Count != 2 || targets.Max != start + sizeof(int) || start % sizeof(int) != 0 ||
+            !writable.Exists(r => start >= r.Start && start + AccumulationSize <= r.End))
+        {
+            problem = $"the accumulation labels do not enclose one pair of values ({targets.Count} found)";
+            return false;
+        }
+
+        if (!TryRead(start, AccumulationSize, out var bytes))
+        {
+            problem = "the accumulation values could not be read";
+            return false;
+        }
+
+        var interval = ReadInt32(bytes, 0);
+        var delay = ReadInt32(bytes, sizeof(int));
+        if (interval is < 1 or > MaxInterval || delay is < 1 or > MaxDelay)
+        {
+            problem = $"unexpected accumulation values {interval} and {delay}";
+            return false;
+        }
+
+        if (!IsWritable(start, AccumulationSize))
+        {
+            problem = "the accumulation values are not writable";
+            return false;
+        }
+
+        address = start;
+        problem = string.Empty;
+        return true;
+    }
+
+    /// <summary>Every x64 instruction in the code that loads a fixed address.</summary>
+    /// <remarks>
+    /// That is a LEA relative to the instruction pointer: REX.W, 8D, a ModRM byte, and the
+    /// distance from the end of the instruction. Matched byte by byte, not disassembled, so
+    /// it can report bytes that only look like one. The caller's demand for an exact set
+    /// turns such a stray into a refusal, not a wrong address.
+    /// </remarks>
+    private static List<(long Site, long Target)> AddressLoads(long start, byte[] code)
+    {
+        const int length = 7;
+        var found = new List<(long, long)>();
+
+        for (var i = 0; i + length <= code.Length; i++)
+        {
+            if (code[i + 1] == 0x8D && (code[i] & 0xF8) == 0x48 && (code[i + 2] & 0xC7) == 0x05)
+            {
+                found.Add((start + i, start + i + length + ReadInt32(code, i + 3)));
+            }
+        }
+
+        return found;
+    }
+
+    private static bool HasDefault(Block setting, float value)
+        => ReadInt32(setting.Bytes, DefaultOffset) == BitConverter.SingleToInt32Bits(value);
+
     /// <summary>Why an object is not the setting it appears to be; null if it is.</summary>
     private static string? Problem(
         Block setting, float factory, float recommended, List<Block> readOnly, List<Range> executable)
@@ -225,14 +389,13 @@ internal static unsafe class ParallaxDofDefaults
             return "the value is not a finite number";
         }
 
-        var current = ReadInt32(bytes, DefaultOffset);
-        if (current != BitConverter.SingleToInt32Bits(factory) &&
-            current != BitConverter.SingleToInt32Bits(recommended))
+        if (!HasDefault(setting, factory) && !HasDefault(setting, recommended))
         {
-            return FormattableString.Invariant($"unexpected default {BitConverter.Int32BitsToSingle(current)}");
+            var current = BitConverter.Int32BitsToSingle(ReadInt32(bytes, DefaultOffset));
+            return FormattableString.Invariant($"unexpected default {current}");
         }
 
-        return IsWritable(setting.Address) ? null : "its memory is not writable";
+        return IsWritable(setting.Address, ObjectSize) ? null : "its memory is not writable";
     }
 
     private static bool IsVTable(long address, List<Block> readOnly, List<Range> executable)
@@ -377,7 +540,7 @@ internal static unsafe class ParallaxDofDefaults
         }
     }
 
-    private static bool IsWritable(long address)
+    private static bool IsWritable(long address, int size)
     {
         const uint committed = 0x1000;
         const uint readWrite = 0x04;
@@ -387,7 +550,7 @@ internal static unsafe class ParallaxDofDefaults
         return VirtualQuery((nint)address, out var info, (nuint)sizeof(MemoryInfo)) != 0
             && info.State == committed
             && info.Protect is readWrite or writeCopy
-            && address + ObjectSize <= info.BaseAddress + (long)info.RegionSize;
+            && address + size <= info.BaseAddress + (long)info.RegionSize;
     }
 
     private static long ReadInt64(byte[] bytes, int offset)

@@ -17,15 +17,16 @@ internal static unsafe class ParallaxDofDefaultsChecks
 
     public static void Run(Action<string, bool, string?> check)
     {
-        // Runs Apply on a module and expects a verdict and an untouched image.
-        void ExpectUntouched(string name, DofDefaultsResult expected, Action<FakeAddon> arrange)
+        // Runs Apply on a module and expects a verdict and an untouched image. The reason, if
+        // given, has to be in the detail, so that a case cannot pass by failing elsewhere.
+        void ExpectUntouched(string name, DofDefaultsResult expected, Action<FakeAddon> arrange, string reason = "")
         {
             using var addon = new FakeAddon();
             arrange(addon);
             var before = addon.Snapshot();
             var result = ParallaxDofDefaults.Apply(addon.Base, out var detail);
-            check(name, result == expected && before.AsSpan().SequenceEqual(addon.Snapshot()),
-                $"expected {expected} and no writes, got {result}: {detail}");
+            check(name, result == expected && detail.Contains(reason) && before.AsSpan().SequenceEqual(addon.Snapshot()),
+                $"expected {expected} ({reason}) and no writes, got {result}: {detail}");
         }
 
         // --- Setting the values ------------------------------------------------------
@@ -54,7 +55,12 @@ internal static unsafe class ParallaxDofDefaultsChecks
                 BitConverter.TryWriteBytes(expected.AsSpan(setting + 0x14), value);
             }
 
-            check("[AC-dof-starting-values-1] [EDGE-dof-starting-values-4] nothing else in the module changes",
+            BitConverter.TryWriteBytes(expected.AsSpan(FakeAddon.Interval), 4);
+            BitConverter.TryWriteBytes(expected.AsSpan(FakeAddon.Delay), 4);
+            check("[AC-dof-accumulation-defaults-1] the accumulation interval and delay become 4",
+                addon.Accumulation() == (4, 4), $"{addon.Accumulation()}: {detail}");
+
+            check("[AC-dof-accumulation-defaults-1] [AC-dof-accumulation-defaults-5] [AC-dof-starting-values-1] [EDGE-dof-starting-values-4] nothing else in the module changes",
                 expected.AsSpan().SequenceEqual(addon.Snapshot()), null);
 
             addon.Value(FakeAddon.Blur) = addon.Default(FakeAddon.Blur);
@@ -91,6 +97,97 @@ internal static unsafe class ParallaxDofDefaultsChecks
             check("[EDGE-dof-starting-values-1] a value changed before we connected is kept, then and later",
                 first == (0.005f, 0.003f, 15f, 15f) && addon.Values() == (1f, 0.003f, 15f, 15f),
                 $"{first} then {addon.Values()}");
+        }
+
+        // --- The accumulation pair ---------------------------------------------------
+
+        using (var addon = new FakeAddon())
+        {
+            ParallaxDofDefaults.Apply(addon.Base, out _);
+            addon.Int(FakeAddon.Interval) = 1;
+            addon.Int(FakeAddon.Delay) = 1;
+            var second = ParallaxDofDefaults.Apply(addon.Base, out _);
+            var third = ParallaxDofDefaults.Apply(addon.Base, out _);
+            check("[AC-dof-accumulation-defaults-2] a deliberate return to 1 is kept",
+                second == DofDefaultsResult.AlreadySet && third == DofDefaultsResult.AlreadySet
+                    && addon.Accumulation() == (1, 1), $"{second}, {third} {addon.Accumulation()}");
+
+            addon.Int(FakeAddon.Delay) = 40;
+            addon.Flag(FakeAddon.Blur) = 0;
+            addon.Flag(FakeAddon.Focus) = 0;
+            var result = ParallaxDofDefaults.Apply(addon.Base, out var detail);
+            check("[EDGE-dof-accumulation-defaults-7] a later value beyond the slider is the user's business",
+                result == DofDefaultsResult.AlreadySet && addon.Accumulation() == (1, 40)
+                    && addon.Flag(FakeAddon.Blur) == 1 && addon.Flag(FakeAddon.Focus) == 1,
+                $"{result} {addon.Accumulation()}: {detail}");
+
+            addon.WriteFactorySettings();
+            result = ParallaxDofDefaults.Apply(addon.Base, out detail);
+            check("[EDGE-dof-accumulation-defaults-8] a freshly loaded add-on gets the pair again",
+                result == DofDefaultsResult.Applied && addon.Accumulation() == (4, 4),
+                $"{result} {addon.Accumulation()}: {detail}");
+        }
+
+        foreach (var (before, after) in new[] { ((2, 1), (2, 4)), ((1, 2), (4, 2)) })
+        {
+            using var addon = new FakeAddon();
+            (addon.Int(FakeAddon.Interval), addon.Int(FakeAddon.Delay)) = before;
+            ParallaxDofDefaults.Apply(addon.Base, out var detail);
+            check($"[EDGE-dof-accumulation-defaults-1] {before} changed before we connected becomes {after}",
+                addon.Accumulation() == after, $"{addon.Accumulation()}: {detail}");
+        }
+
+        using (var addon = new FakeAddon())
+        {
+            addon.Load(FakeAddon.SpareLoad, FakeAddon.Interval);
+            var result = ParallaxDofDefaults.Apply(addon.Base, out var detail);
+            check("[EDGE-dof-accumulation-defaults-4] a repeated reference, or a read-only one, does not confuse it",
+                result == DofDefaultsResult.Applied && addon.Accumulation() == (4, 4),
+                $"{result} {addon.Accumulation()}: {detail}");
+        }
+
+        (string Case, string Reason, Action<FakeAddon> Arrange)[] unrecognised =
+        [
+            ("2] a missing label", "found 0 and 1", a => a.WriteText(FakeAddon.IntervalLabelRva, "Something Else")),
+            ("2] an unused label", "found 1 and 0", a => a.Load(FakeAddon.DelayLabelLoad, FakeAddon.EmptyRva)),
+            ("2] a label used twice", "found 2 and 1", a => a.Load(FakeAddon.LaterLoad, FakeAddon.IntervalLabelRva)),
+            ("2] labels in reverse order", "expected order", a =>
+            {
+                a.Load(FakeAddon.IntervalLabelLoad, FakeAddon.DelayLabelRva);
+                a.Load(FakeAddon.DelayLabelLoad, FakeAddon.IntervalLabelRva);
+            }),
+            ("3] only one value between the labels", "(1 found)", a => a.Load(FakeAddon.DelayLoad, FakeAddon.EmptyRva)),
+            ("3] a third value between the labels", "(3 found)", a => a.Load(FakeAddon.SpareLoad, FakeAddon.Delay + 4)),
+            ("3] values that are not adjacent", "(2 found)", a => a.Load(FakeAddon.DelayLoad, FakeAddon.Delay + 4)),
+            ("3] values that are not aligned", "(2 found)", a =>
+            {
+                a.Load(FakeAddon.IntervalLoad, FakeAddon.Interval + 2);
+                a.Load(FakeAddon.DelayLoad, FakeAddon.Delay + 2);
+            }),
+            ("3] a pair that runs off its section", "(2 found)", a => a.SectionSize(2) = FakeAddon.Delay - FakeAddon.Data + 2),
+            ("5] an interval of 0", "values 0 and 1", a => a.Int(FakeAddon.Interval) = 0),
+            ("5] an interval of 17", "values 17 and 1", a => a.Int(FakeAddon.Interval) = 17),
+            ("5] a delay of 0", "values 1 and 0", a => a.Int(FakeAddon.Delay) = 0),
+            ("5] a delay of 33", "values 1 and 33", a => a.Int(FakeAddon.Delay) = 33),
+        ];
+        foreach (var (name, reason, arrange) in unrecognised)
+        {
+            ExpectUntouched($"[AC-dof-accumulation-defaults-3] [EDGE-dof-accumulation-defaults-{name}: nothing is written",
+                DofDefaultsResult.Refused, arrange, reason);
+        }
+
+        using (var addon = new FakeAddon())
+        {
+            var before = addon.Snapshot();
+            addon.ProtectPair(FakeAddon.ReadOnly);
+            var locked = ParallaxDofDefaults.Apply(addon.Base, out var lockedDetail);
+            addon.ProtectPair(FakeAddon.NoAccess);
+            var hidden = ParallaxDofDefaults.Apply(addon.Base, out var hiddenDetail);
+            check("[EDGE-dof-accumulation-defaults-6] a pair that cannot be written, or read, is refused, not faulted on",
+                locked == DofDefaultsResult.Refused && lockedDetail.Contains("accumulation values are not writable")
+                    && hidden == DofDefaultsResult.Refused && hiddenDetail.Contains("could not be read")
+                    && before.AsSpan().SequenceEqual(addon.Snapshot()),
+                $"{locked}: {lockedDetail}; {hidden}: {hiddenDetail}");
         }
 
         // --- When it runs ------------------------------------------------------------
@@ -228,6 +325,10 @@ internal static unsafe class ParallaxDofDefaultsChecks
                 !(set + unset + warning).Contains("cannot") && warning.Contains("0.003"), set + unset + warning);
             check($"[{id}] the rangefinder row reads 15 ({name})",
                 ParallaxDofGuidance.Recommended.Contains(("Rangefinder Focus", "15 (adjust per shot)")), null);
+            check($"[AC-dof-accumulation-defaults-4] the accumulation row and note match what is set ({name})",
+                ParallaxDofGuidance.Recommended.Contains(
+                    ("Accumulation Interval / Delay", $"{ParallaxDofGuidance.AccumulationFrames} frames each"))
+                    && set.Contains("Accumulation Interval / Delay") && set.Contains("start at 4,"), set);
         }
 
         CultureInfo.CurrentCulture = culture;
@@ -235,7 +336,7 @@ internal static unsafe class ParallaxDofDefaultsChecks
         check("[AC-dof-starting-values-5] the numbers written are the numbers shown",
             ParallaxDofGuidance.BlurRadius.ToString(CultureInfo.InvariantCulture) == ParallaxDofGuidance.RecommendedBlurRadius
                 && ParallaxDofGuidance.RangefinderFocus == 15f, null);
-        check("[AC-dof-starting-values-4] when they were not set, the user is told to type them",
+        check("[AC-dof-accumulation-defaults-3] [AC-dof-starting-values-4] when they were not set, the user is told to type them",
             ParallaxDofGuidance.DefaultsNote(false).Contains("Type these"), ParallaxDofGuidance.DefaultsNote(false));
     }
 
@@ -256,7 +357,8 @@ internal static unsafe class ParallaxDofDefaultsChecks
         private const int Constants = 0x2000;
         public const int Data = 0x3000;
         private const int DataRawSize = 0x200;
-        private const int Sealed = 0x4000;
+        private const int DataSize = 0x2000;
+        private const int Sealed = Data + DataSize;
 
         public const int VTableRva = Constants + 0x100;
         public const int BlurNameRva = Constants + 0x200;
@@ -268,6 +370,25 @@ internal static unsafe class ParallaxDofDefaultsChecks
         public const int Blur = Data + 0x380;
         public const int Focus = Data + 0x3D0;
         public const int Spare = Data + 0x420;
+
+        // On a page of their own, so that it can be protected on its own.
+        private const int PairPage = Data + 0x1000;
+        public const int Interval = PairPage + 0x10;
+        public const int Delay = Interval + 4;
+
+        public const int IntervalLabelRva = Constants + 0x300;
+        public const int DelayLabelRva = Constants + 0x340;
+        public const int EmptyRva = Constants + 0x380;
+
+        // The instructions that load addresses, in the add-on's own order. The spare is
+        // between the labels and the later one after both; neither is there to begin with.
+        public const int IntervalLabelLoad = Code + 0x100;
+        private const int EmptyLoad = Code + 0x120;
+        public const int IntervalLoad = Code + 0x140;
+        public const int DelayLoad = Code + 0x160;
+        public const int SpareLoad = Code + 0x180;
+        public const int DelayLabelLoad = Code + 0x1A0;
+        public const int LaterLoad = Code + 0x1C0;
 
         private const int SectionTable = 0x80 + 24 + 240;
 
@@ -287,6 +408,15 @@ internal static unsafe class ParallaxDofDefaultsChecks
             this.WriteText(FocusNameRva, FocusName);
             this.WriteText(BlurLabelRva, "Blur Radius");
             this.WriteText(FocusLabelRva, "Rangefinder Focus Delta");
+            this.WriteText(IntervalLabelRva, "Accumulation Interval");
+            this.WriteText(DelayLabelRva, "Accumulation Delay");
+
+            // Registers as the add-on uses them: r15, rdi, rdx, r13, r12.
+            this.Load(IntervalLabelLoad, IntervalLabelRva, 0x4C, 0x3D);
+            this.Load(EmptyLoad, EmptyRva, 0x48, 0x3D);
+            this.Load(IntervalLoad, Interval, 0x48, 0x15);
+            this.Load(DelayLoad, Delay, 0x4C, 0x2D);
+            this.Load(DelayLabelLoad, DelayLabelRva, 0x4C, 0x25);
             this.WriteFactorySettings();
             VirtualProtect((nint)this.At(Sealed), 0x1000, NoAccess, out _);
         }
@@ -305,6 +435,19 @@ internal static unsafe class ParallaxDofDefaultsChecks
 
         public ref long Name(int setting) => ref *(long*)this.At(setting + 0x18);
 
+        public ref int Int(int rva) => ref *(int*)this.At(rva);
+
+        public (int Interval, int Delay) Accumulation() => (this.Int(Interval), this.Int(Delay));
+
+        /// <summary>Writes a LEA of an address in the module: lea reg, [rip + distance].</summary>
+        public void Load(int site, int target, byte rex = 0x48, byte modRm = 0x05)
+        {
+            *this.At(site) = rex;
+            *this.At(site + 1) = 0x8D;
+            *this.At(site + 2) = modRm;
+            this.Int(site + 3) = target - (site + 7);
+        }
+
         public ref int SectionSize(int index) => ref *(int*)this.At(SectionTable + (index * 40) + 8);
 
         public (float Blur, float BlurDefault, float Focus, float FocusDefault) Values()
@@ -319,7 +462,9 @@ internal static unsafe class ParallaxDofDefaultsChecks
             return bytes;
         }
 
-        public void ProtectData(uint protection) => VirtualProtect((nint)this.At(Data), 0x1000, protection, out _);
+        public void ProtectData(uint protection) => VirtualProtect((nint)this.At(Data), DataSize, protection, out _);
+
+        public void ProtectPair(uint protection) => VirtualProtect((nint)this.At(PairPage), 0x1000, protection, out _);
 
         public void WriteText(int rva, string text)
             => Encoding.ASCII.GetBytes(text + '\0').CopyTo(new Span<byte>(this.At(rva), 0x40));
@@ -328,12 +473,14 @@ internal static unsafe class ParallaxDofDefaultsChecks
         {
             this.WriteSetting(Blur, BlurNameRva, 1f);
             this.WriteSetting(Focus, FocusNameRva, 0f);
+            this.Int(Interval) = 1;
+            this.Int(Delay) = 1;
         }
 
         public void ClearNamesAndSettings()
         {
             new Span<byte>(this.At(Constants), 0x1000).Clear();
-            new Span<byte>(this.At(Data), 0x1000).Clear();
+            new Span<byte>(this.At(Data), DataSize).Clear();
         }
 
         public void Dispose() => VirtualFree((nint)this.image, 0, 0x8000);
@@ -368,7 +515,7 @@ internal static unsafe class ParallaxDofDefaultsChecks
 
             this.WriteSection(0, ".text", Code, 0x1000, 0x1000, 0x60000020);
             this.WriteSection(1, ".rdata", Constants, 0x1000, 0x1000, 0x40000040);
-            this.WriteSection(2, ".data", Data, 0x1000, DataRawSize, 0xC0000040);
+            this.WriteSection(2, ".data", Data, DataSize, DataRawSize, 0xC0000040);
             this.WriteSection(3, ".retplne", Sealed, 0xC8, 0x200, 0);
         }
 
